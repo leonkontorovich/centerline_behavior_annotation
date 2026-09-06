@@ -519,7 +519,16 @@ def reversal_reaction(df, to_state, window_s=15.0, fps=DEFAULT_FPS):
     if "Reversal_Onset" not in df:
         raise KeyError("Reversal_Onset column required (re-run the extractor).")
     trans = find_transitions(df)
-    trans = trans[trans.to_state == to_state]
+    # `trans` is column-less when no crop ever changes gas state, so guard the attribute access
+    # before filtering on it (trans.to_state would raise AttributeError).
+    trans = trans[trans.to_state == to_state] if len(trans) else trans
+    # Index the transition table by crop ONCE. The per-crop filter this replaces
+    # (ev = trans; for k, v in key_dict.items(): ev = ev[ev[k] == v]) ran three full boolean scans
+    # over the GLOBAL transition table, allocating three intermediate frames, for every crop.
+    # The empty case is handled explicitly: find_transitions returns a column-less frame when no
+    # crop ever changes gas state, and both the old per-crop filter and a bare groupby raise
+    # KeyError on it - a recording with no transitions should yield no rows, not crash.
+    trans_by_crop, empty_trans = _index_transitions_by_crop(trans)
 
     rows = []
     for keys, sub in df.groupby(GROUP_KEYS, sort=False):
@@ -528,9 +537,7 @@ def reversal_reaction(df, to_state, window_s=15.0, fps=DEFAULT_FPS):
         win_f = int(round(window_s * crop_fps))
         onset_frames = sub.loc[sub.Reversal_Onset == 1, "Frame"].to_numpy()
         key_dict = dict(zip(GROUP_KEYS, keys if isinstance(keys, tuple) else (keys,)))
-        ev = trans
-        for k, v in key_dict.items():
-            ev = ev[ev[k] == v]
+        ev = trans_by_crop.get(keys if isinstance(keys, tuple) else (keys,), empty_trans)
         for _, e in ev.iterrows():
             f0 = e["Frame"]
             after = onset_frames[(onset_frames >= f0) & (onset_frames <= f0 + win_f)]
@@ -543,6 +550,29 @@ def reversal_reaction(df, to_state, window_s=15.0, fps=DEFAULT_FPS):
 # ----------------------------------------------------------------------
 # Gas-transition-triggered averages (the core aerotaxis analysis)
 # ----------------------------------------------------------------------
+TRANSITION_COLUMNS = [*GROUP_KEYS, "Frame", "Time_Seconds", "from_state", "to_state"]
+
+
+def _index_transitions_by_crop(trans):
+    """
+    Index a transition table by crop once, for O(1) per-crop lookup.
+
+    Callers used to re-filter the GLOBAL transition table for every crop
+    (``ev = trans; for k, v in key_dict.items(): ev = ev[ev[k] == v]``), i.e. three full boolean
+    scans and three intermediate frames per crop.
+
+    Also handles the empty case: find_transitions returns a column-less DataFrame when no crop ever
+    changes gas state (a recording that never saw a gas shift, or a single-phase fragment). Both
+    the old per-crop filter and a bare ``groupby(GROUP_KEYS)`` raise KeyError on such a frame; that
+    should produce no rows, not crash.
+
+    :return: (dict keyed by the GROUP_KEYS tuple, an empty frame to use as the lookup default)
+    """
+    if trans is None or len(trans) == 0:
+        return {}, pd.DataFrame(columns=TRANSITION_COLUMNS)
+    return {k: g for k, g in trans.groupby(GROUP_KEYS, sort=False)}, trans.iloc[:0]
+
+
 def find_transitions(df):
     """
     Per crop, find frames where O2_State changes. Returns a DataFrame with one
@@ -588,15 +618,16 @@ def transition_triggered_average(df, feature="Forward_Velocity",
         f, t = transition.split("->")
         trans = trans[(trans.from_state == f) & (trans.to_state == t)]
 
+    # Index the transition table by crop ONCE, for the same reason as in reversal_reaction.
+    trans_by_crop, empty_trans = _index_transitions_by_crop(trans)
+
     # index each crop's series by Frame for fast slicing
     records = []
     for keys, sub in df.groupby(GROUP_KEYS, sort=False):
         sub = sub.sort_values("Frame")
         s = sub.set_index("Frame")[feature]
         key_dict = dict(zip(GROUP_KEYS, keys if isinstance(keys, tuple) else (keys,)))
-        ev = trans
-        for k, v in key_dict.items():
-            ev = ev[ev[k] == v]
+        ev = trans_by_crop.get(keys if isinstance(keys, tuple) else (keys,), empty_trans)
         for _, e in ev.iterrows():
             f0 = e["Frame"]
             window = s.reindex(range(f0 - pre_f, f0 + post_f + 1))
