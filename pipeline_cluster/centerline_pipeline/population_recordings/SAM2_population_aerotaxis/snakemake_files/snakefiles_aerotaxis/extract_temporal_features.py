@@ -320,7 +320,11 @@ def _signed_velocity(x_mm, y_mm, reversal_active, fps, smooth_win, occluded=None
         speed = np.sqrt(np.gradient(x) ** 2 + np.gradient(y) ** 2) * fps
     else:
         speed = np.zeros(len(x))
-    direction = np.where(reversal_active == 1, -1.0, 1.0)
+    # An unknown reversal state (NaN) leaves the direction of travel undetermined, so that frame's
+    # velocity must be NaN rather than silently positive.
+    reversal_arr = np.asarray(reversal_active, dtype=float)
+    direction = np.where(reversal_arr == 1, -1.0, 1.0)
+    direction = np.where(np.isnan(reversal_arr), np.nan, direction)
     vel = speed * direction
     if occluded is not None:
         vel = np.where(np.asarray(occluded) > 0.5, np.nan, vel)
@@ -420,7 +424,13 @@ def main(arg_list=None):
 
     reversal = _fit_length(reversal, n)
     turn = _fit_length(turn, n)
-    reversal_active = (reversal == -1).astype(int)
+    # NaN reversal means "not computable" - a degenerate crop, or a frame with no usable centerline
+    # - and is deliberately distinct from 0 (annotate_reversals_snakemake writes an all-NaN column
+    # for degenerate crops for exactly this reason). `(reversal == -1)` made NaN compare False and
+    # collapse to 0, publishing an unmeasured frame as a confident non-reversal and handing it a
+    # POSITIVE forward velocity. Kept as float so the unknown state survives into the output table.
+    reversal_arr = np.asarray(reversal, dtype=float)
+    reversal_active = np.where(np.isfinite(reversal_arr), (reversal_arr == -1).astype(float), np.nan)
     # reversal onset = frame where reversal starts (0 -> 1); enables reversal-
     # reaction-to-gas-shift analysis (generalises curvature/src/rev_reaction.py).
     reversal_onset = np.zeros(n, dtype=int)

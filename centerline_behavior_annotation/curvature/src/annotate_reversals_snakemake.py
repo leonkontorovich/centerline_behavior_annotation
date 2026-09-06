@@ -75,11 +75,20 @@ def main(arg_list=None):
         pd.DataFrame({0: np.full(n_frames, np.nan)}).to_csv(beh_annotation_path)
         return
 
-    df.fillna(0, inplace=True)  # alternative change nans to zeros
-
     # Separating out the features (starting bodypart, ending bodypart)
-    data = df.loc[:, features].values
+    # NaN curvature means "no usable centerline on this frame" (failed segmentation, occlusion,
+    # degenerate skeleton). Zero means "perfectly straight worm" - a VALID posture that projects to
+    # a definite PC1/PC2 and therefore a definite cross-product sign, which is then published as a
+    # confident behavioural call (almost always forward). So the frames must be filled only to keep
+    # the projection well-defined, then masked straight back to NaN, exactly as the QC path in
+    # make_PCA.make_pc_model_wrapper already does. Downstream, NaN propagates as "not computable",
+    # which is distinct from 0 and is what the degenerate-crop branch above also writes.
+    feature_df = df.loc[:, features]
+    nan_frames = feature_df.isna().any(axis=1).values
+    data = feature_df.fillna(0).values
+
     principal_components_df = pca_transform_data(pca_path, data)
+    principal_components_df.loc[nan_frames, :] = np.nan
     # save PCs
     principal_components_df.to_csv(pc_components_path, index=False)
 

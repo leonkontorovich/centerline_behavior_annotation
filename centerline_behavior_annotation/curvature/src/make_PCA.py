@@ -24,14 +24,24 @@ def make_pca(df:pd.DataFrame, inital_segment:int, end_segment:int, n_components:
     :return:
     pca, pca object
     principal_components, principal components
+    scaler, the fitted StandardScaler - MUST be persisted alongside the PCA and reapplied to any
+        data before pca.transform(), otherwise the projection is silently wrong (see below)
     """
 
     features = np.arange(inital_segment,
                          end_segment)  # Separating out the features (starting bodypart, ending bodypart)
     data = df.loc[:, features].values
-    # scale data
-    data = StandardScaler().fit_transform(data)
-    # print('data shape: ', data.shape)
+    # Scale the data and KEEP the fitted scaler. The PCA below is fitted on STANDARDIZED
+    # curvature, so every later projection must standardize with these same per-segment means and
+    # SDs. This scaler used to be built inline and discarded, which left pca_transform_data()
+    # applying the model to RAW curvature: it subtracted a pca.mean_ learned on standardized data
+    # (~0) instead of the real per-segment curvature mean, and never divided by SD. That displaces
+    # the (PC1, PC2) orbit off the origin - and reversal calling takes np.cross(P[i], P[i+1]) of
+    # the PC POSITION vectors, whose sign is the orientation of the orbit *about the origin*. An
+    # offset orbit therefore flips sign twice per undulation cycle regardless of the worm's actual
+    # travel direction. See save_pc_model/load_pc_model for the persisted bundle format.
+    scaler = StandardScaler()
+    data = scaler.fit_transform(data)
 
     # PCA
     pca = PCA(n_components=n_components)
@@ -39,7 +49,7 @@ def make_pca(df:pd.DataFrame, inital_segment:int, end_segment:int, n_components:
     explained_variance = pca.explained_variance_ratio_
     print(f"finished building PC model, explained variance: {explained_variance}")
 
-    return pca, principal_components
+    return pca, principal_components, scaler
 
 
 def concatenate_dataframes(dataframe_path_list: list):
@@ -207,26 +217,61 @@ def interpolate_curvature_data(curvature_df: pd.DataFrame, seg_frac_to_interp: f
     return interpolated
 
 
-def save_pc_model(pca, output_folder: str, pc_model_name: str = "pca_model") -> str:
+def save_pc_model(pca, output_folder: str, pc_model_name: str = "pca_model", scaler=None) -> str:
     """
-    save the PCA model and principal components to a file
+    save the PCA model (and the scaler it was fitted with) to a file
+
+    The on-disk format is a dict: {"format_version": 2, "pca": PCA, "scaler": StandardScaler}.
+    A plain dict is used deliberately rather than a custom class so that unpickling never depends
+    on this module being importable.
+
     :param pca: PCA object
     :param pc_model_name: name of the PCA model
     :param output_folder: folder to save the model and components
-    :return:
+    :param scaler: the StandardScaler the PCA was fitted with (from make_pca). Required for a
+        usable model - without it the projection cannot be reproduced (see load_pc_model).
+    :return: path to the written .pkl
     """
 
     # save the PC model
     pca_filename = os.path.join(output_folder, pc_model_name + ".pkl")
     print(f"saving PC model to {pca_filename}")
 
+    if scaler is None:
+        # Loud, because a model saved without its scaler is unusable for correct projection.
+        print("WARNING: save_pc_model called without a scaler. The PCA was fitted on standardized "
+              "curvature, so a model saved without its scaler cannot be applied correctly later.")
+
     with open(pca_filename, 'wb') as f:
-        pickle.dump(pca, f)
+        pickle.dump({"format_version": 2, "pca": pca, "scaler": scaler}, f)
 
     return pca_filename
 
+
+def load_pc_model(pca_path):
+    """
+    Load a PC model, transparently supporting both on-disk formats.
+
+    Returns (pca, scaler). `scaler` is None for LEGACY models, which were pickled as a bare PCA
+    object with no scaler. Such a model cannot be applied correctly: the PCA was fitted on
+    standardized curvature, and the standardization parameters are unrecoverable without the
+    original training data. Callers that project data must treat scaler=None as an error rather
+    than silently projecting raw curvature (see pca_transform_data).
+
+    :param pca_path: path to the .pkl
+    :return: (pca, scaler_or_None)
+    """
+    with open(pca_path, 'rb') as f:
+        obj = pickle.load(f)
+
+    if isinstance(obj, dict) and "pca" in obj:
+        return obj["pca"], obj.get("scaler")
+
+    # legacy: a bare sklearn PCA object
+    return obj, None
+
 def get_pca_variance_explained_report(pca_path):
-    pca = pickle.load(open(pca_path, 'rb'))
+    pca, _ = load_pc_model(pca_path)
     explained_variance = pca.explained_variance_ratio_
     report = "Explained Variance by Principal Component:\n\n"
     for idx, variance in enumerate(explained_variance, start=1):
@@ -267,8 +312,7 @@ def plot_pca_eigenvectors(pc_model_path:str, initial_segment:int, end_segment:in
     :param end_segment: Ending segment index (for labeling x-axis)
     :param save_path: Optional path to save the figure
     """
-    with open(pc_model_path, 'rb') as f:
-        pca = pickle.load(f)
+    pca, _ = load_pc_model(pc_model_path)
 
     eigenvectors = pca.components_
     n_components = eigenvectors.shape[0]
@@ -383,7 +427,7 @@ def make_pc_model_wrapper(root_folder: str,
     # do PCA
     print(f"calculating PC model on data from {len(curvature_files)} files")
 
-    pc_model, _ = make_pca(df_interpolated, initial_segment, end_segment, n_components)
+    pc_model, _, pc_scaler = make_pca(df_interpolated, initial_segment, end_segment, n_components)
 
     if pc_model_name is None:
         pc_model_name = f"{os.path.basename(root_folder)}"
@@ -393,7 +437,8 @@ def make_pc_model_wrapper(root_folder: str,
     if zscore_filter:
         pc_model_name += "_zscore_filtered"
 
-    pca_model_path = save_pc_model(pc_model, output_folder=final_output_folder, pc_model_name=pc_model_name)
+    pca_model_path = save_pc_model(pc_model, output_folder=final_output_folder, pc_model_name=pc_model_name,
+                                   scaler=pc_scaler)
 
     # make quality control reports
     report = get_pca_variance_explained_report(pca_model_path)
@@ -444,11 +489,48 @@ def make_pc_model_wrapper(root_folder: str,
         f.write(report)
     print(f"saved report to {report_filename}")
 
-def pca_transform_data(pca_path, data):
-    pca = pickle.load(open(pca_path, 'rb'))
+def pca_transform_data(pca_path, data, allow_unscaled_legacy_model: bool = False):
+    """
+    Project curvature data into the eigenworm PC space.
+
+    The model is applied exactly as it was fitted: the persisted StandardScaler is reapplied before
+    pca.transform(). LEGACY models (a bare pickled PCA, written before the scaler was persisted)
+    carry no scaler and cannot be applied correctly, so they raise by default. Projecting raw
+    curvature through a PCA fitted on standardized curvature displaces the (PC1, PC2) orbit off the
+    origin, and reversal calling uses np.cross(P[i], P[i+1]) of the PC position vectors - whose
+    sign is the orbit's orientation *about the origin*. An offset orbit therefore flips sign twice
+    per undulation cycle regardless of the worm's real travel direction.
+
+    :param pca_path: path to the PC model .pkl
+    :param data: raw curvature, shape (n_frames, n_segments)
+    :param allow_unscaled_legacy_model: opt in to the old, incorrect unscaled projection, only to
+        deliberately reproduce pre-fix results
+    :return: DataFrame of principal components
+    """
+    pca, scaler = load_pc_model(pca_path)
+
+    if scaler is not None:
+        data = scaler.transform(data)
+    elif not allow_unscaled_legacy_model:
+        raise ValueError(
+            f"The PC model at {pca_path} is a legacy model saved without its StandardScaler.\n"
+            "The PCA was fitted on standardized curvature, so applying it to raw curvature "
+            "displaces the (PC1, PC2) orbit off the origin and flips the sign of the cross-product "
+            "that calls reversals (forward crawling gets annotated as alternating "
+            "forward/reversal).\n"
+            "Fix: regenerate the model with make_pc_model_wrapper, which now persists the scaler.\n"
+            "To deliberately reproduce pre-fix results, pass allow_unscaled_legacy_model=True."
+        )
+    else:
+        print(f"WARNING: projecting through the legacy unscaled model {pca_path}; reproducing the "
+              "pre-fix (incorrect) behaviour by explicit request.")
+
     principalComponents = pca.transform(data)
     print(principalComponents.shape)
-    principalDf = pd.DataFrame(data=principalComponents, columns=['PC1', 'PC2', 'PC3', 'PC4', 'PC5'])
+    # derive the column names from the model rather than hardcoding PC1..PC5, so a model built
+    # with a different n_components does not silently mislabel or raise
+    columns = [f'PC{i}' for i in range(1, principalComponents.shape[1] + 1)]
+    principalDf = pd.DataFrame(data=principalComponents, columns=columns)
     return principalDf
 
 
@@ -530,7 +612,7 @@ def estimate_cross_product_directionality(cross_product_values:list)->str:
 
 
     #do PCA
-    pca, principal_components = make_pca(df, initial_segment, end_segment, n_components)
+    pca, principal_components, pca_scaler = make_pca(df, initial_segment, end_segment, n_components)
 
     # save principal components
     columns = ['PC' + str(i) for i in range(1, n_components + 1)]
@@ -542,7 +624,9 @@ def estimate_cross_product_directionality(cross_product_values:list)->str:
     print(date_string)
     pca_path = os.path.join(output_folder,
                             date_string+"_eigenworm_PCA_bodypart_" + str(initial_segment) + "_to_" + str(end_segment) + ".pkl")
-    pickle.dump(pca, open(pca_path, "wb"))
+    # persist the scaler with the PCA - a bare PCA cannot be applied correctly later
+    with open(pca_path, "wb") as f:
+        pickle.dump({"format_version": 2, "pca": pca, "scaler": pca_scaler}, f)
     print('done')
 """
 

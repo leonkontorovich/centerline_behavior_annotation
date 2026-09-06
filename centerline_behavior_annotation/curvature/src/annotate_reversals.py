@@ -51,15 +51,19 @@ def binarize_cross_product(cross_product_df, thresholds):
     """"
     Binarize cross product dataframe
     """
-    values = [float(value) for value in cross_product_df['Cross_Product'].values]
-    values_arr = np.array(values)
+    values_arr = np.asarray(cross_product_df['Cross_Product'].values, dtype=float)
 
-    #previously the binary float array contained small numbers above 0
-    binary_values = np.zeros_like(values_arr, dtype=int)
-
-    # simple binarization of cross product, output will depend on model (?),
-    binary_values[values_arr > thresholds[0]] = 1
-    binary_values[values_arr < thresholds[1]] = -1
+    # Float, not int, so that NaN survives. A NaN cross product means the frame had no usable
+    # centerline (NaN curvature -> NaN PCs -> NaN cross product): "not computable", which is
+    # deliberately distinct from 0 and is exactly what the degenerate-crop branch of
+    # annotate_reversals_snakemake writes. With an int array, NaN compared False against BOTH
+    # thresholds and fell through to 0, publishing an unmeasured frame as a confident
+    # non-reversal (and handing it a positive forward velocity downstream).
+    valid = np.isfinite(values_arr)
+    binary_values = np.full(values_arr.shape, np.nan, dtype=float)
+    binary_values[valid] = 0.0
+    binary_values[valid & (values_arr > thresholds[0])] = 1.0
+    binary_values[valid & (values_arr < thresholds[1])] = -1.0
 
     return binary_values
 
