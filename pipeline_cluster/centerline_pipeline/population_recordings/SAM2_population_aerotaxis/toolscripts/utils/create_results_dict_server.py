@@ -137,6 +137,53 @@ def _find_csv_files(source_path: Path) -> list[Path]:
     return sorted(csv_files)
 
 
+def check_declared_windows_match_gas_state(tidy: pd.DataFrame, in_win_7, in_win_21) -> None:
+    """
+    Verify the frozen QC windows actually land in the gas phase they claim to describe.
+
+    The declared estimand windows in `collect` are frozen absolute-clock constants
+    (p_start = 240 + i*90), deliberately NOT re-derived from config.yaml so that the estimand
+    cannot drift between datasets. They do, however, silently assume the recording ran the default
+    protocol: t0_offset_s = 0, a 240 s baseline and a 90 s cycle. If a dataset used a different
+    Alicat gas script, or had a camera/MFC start offset, the windows land in the WRONG phase - the
+    "21 % peak" mean would then be computed from 7 % O2 frames, inverting the reported O2 response
+    with no error raised anywhere.
+
+    The tidy table already carries the correctly-offset O2_State (extract_temporal_features applies
+    t0_offset_s when labelling it), so the assumption is checked here rather than trusted. This
+    deliberately does NOT re-derive the windows - it only refuses to compute a declared estimand
+    that the data cannot support.
+
+    :raises SystemExit: if a window selects no labelled frames, straddles a gas transition, or if
+        both windows land in the same phase.
+    """
+    if "O2_State" not in tidy.columns:
+        return
+
+    window_states = {}
+    for label, mask in (("baseline(7%)", in_win_7), ("peak(21%)", in_win_21)):
+        states = tidy.loc[mask, "O2_State"].dropna()
+        if states.empty:
+            raise SystemExit(
+                f"Declared {label} QC window selected no frames with a known O2_State. The frozen "
+                f"absolute-clock windows (240 + i*90) do not fit this recording's gas protocol - "
+                f"check aerotaxis.t0_offset_s / baseline_duration_s / cycle in config.yaml.")
+        counts = states.value_counts()
+        if counts.iloc[0] / counts.sum() < 0.98:
+            raise SystemExit(
+                f"Declared {label} QC window is not confined to a single gas phase "
+                f"({counts.to_dict()}). The frozen windows assume the default protocol with "
+                f"t0_offset_s = 0; this dataset's gas script or offset differs, so the window "
+                f"straddles a transition and the reported O2 response would be meaningless.")
+        window_states[label] = counts.index[0]
+
+    if len(set(window_states.values())) < 2:
+        raise SystemExit(
+            f"The declared baseline and peak QC windows both landed in the same gas phase "
+            f"({window_states}) - the frozen absolute-clock windows do not match this recording's "
+            f"protocol.")
+
+
 def collect(source_path: Path, name_re: "re.Pattern", genotype_map: dict = None) -> pd.DataFrame:
     frames = []
     csv_files = _find_csv_files(source_path)
@@ -182,6 +229,8 @@ def collect(source_path: Path, name_re: "re.Pattern", genotype_map: dict = None)
         in_win_7 |= (tidy["Time_Seconds"] >= ps - 30.0) & (tidy["Time_Seconds"] < ps)
         in_win_21 |= (tidy["Time_Seconds"] >= pe - 10.0) & (tidy["Time_Seconds"] < pe)
     tidy["in_declared_window"] = in_win_7 | in_win_21
+
+    check_declared_windows_match_gas_state(tidy, in_win_7, in_win_21)
 
     # Biological QC flags from rde4_dossier.md §3.7 / Stats_3.py
     # Evaluated on declared windows across the 10-pulse protocol
