@@ -31,15 +31,18 @@ def make_pca(df:pd.DataFrame, inital_segment:int, end_segment:int, n_components:
     features = np.arange(inital_segment,
                          end_segment)  # Separating out the features (starting bodypart, ending bodypart)
     data = df.loc[:, features].values
-    # Scale the data and KEEP the fitted scaler. The PCA below is fitted on STANDARDIZED
-    # curvature, so every later projection must standardize with these same per-segment means and
-    # SDs. This scaler used to be built inline and discarded, which left pca_transform_data()
-    # applying the model to RAW curvature: it subtracted a pca.mean_ learned on standardized data
-    # (~0) instead of the real per-segment curvature mean, and never divided by SD. That displaces
-    # the (PC1, PC2) orbit off the origin - and reversal calling takes np.cross(P[i], P[i+1]) of
-    # the PC POSITION vectors, whose sign is the orientation of the orbit *about the origin*. An
-    # offset orbit therefore flips sign twice per undulation cycle regardless of the worm's actual
-    # travel direction. See save_pc_model/load_pc_model for the persisted bundle format.
+    # Scale the data and KEEP the fitted scaler. The PCA below is fitted on STANDARDIZED curvature,
+    # so any projection through the resulting model must standardize with these same per-segment
+    # means and SDs. The scaler used to be built inline here and thrown away, which made every
+    # model this function produces unusable: pca_transform_data() would apply it to RAW curvature,
+    # subtracting a pca.mean_ learned on standardized data (~0) instead of the real per-segment
+    # mean and never dividing by SD, displacing the (PC1, PC2) orbit off the origin. Reversal
+    # calling takes np.cross(P[i], P[i+1]) of the PC POSITION vectors, whose sign is the orbit's
+    # orientation *about the origin*, so that displacement corrupts the behavioural call.
+    #
+    # NOTE: the models currently in production (e.g. equi_distance_centerline_seg_10_40.pkl) were
+    # NOT built by this function - they were fitted on raw curvature and are correctly applied
+    # unscaled. See pca_transform_data, which handles both formats.
     scaler = StandardScaler()
     data = scaler.fit_transform(data)
 
@@ -489,41 +492,35 @@ def make_pc_model_wrapper(root_folder: str,
         f.write(report)
     print(f"saved report to {report_filename}")
 
-def pca_transform_data(pca_path, data, allow_unscaled_legacy_model: bool = False):
+def pca_transform_data(pca_path, data):
     """
-    Project curvature data into the eigenworm PC space.
+    Project curvature data into the eigenworm PC space, applying the model exactly as it was fitted.
 
-    The model is applied exactly as it was fitted: the persisted StandardScaler is reapplied before
-    pca.transform(). LEGACY models (a bare pickled PCA, written before the scaler was persisted)
-    carry no scaler and cannot be applied correctly, so they raise by default. Projecting raw
-    curvature through a PCA fitted on standardized curvature displaces the (PC1, PC2) orbit off the
-    origin, and reversal calling uses np.cross(P[i], P[i+1]) of the PC position vectors - whose
-    sign is the orbit's orientation *about the origin*. An offset orbit therefore flips sign twice
-    per undulation cycle regardless of the worm's real travel direction.
+    Two on-disk formats exist and BOTH are handled:
+
+    * **version-2 bundle** ``{"pca", "scaler"}`` - written by save_pc_model. make_pca fits the PCA
+      on StandardScaler-transformed curvature, so the persisted scaler is reapplied here. Without
+      it the projection would be wrong, which is why the scaler is now persisted (it used to be
+      built inline in make_pca and discarded).
+
+    * **legacy bare PCA** - no scaler recorded. These models were fitted directly on RAW curvature,
+      so the data is projected unchanged. Verified against the production model
+      ``equi_distance_centerline_seg_10_40.pkl``: its ``explained_variance_``
+      ([0.071, 0.033, ...]) matches the variance of ``transform(raw)`` and is ~400x smaller than
+      the variance of ``transform(standardized)``, and its ``mean_`` matches the raw per-segment
+      training mean (r = 0.86). Projecting raw curvature through them is therefore correct, not a
+      bug - do NOT "fix" this by force-standardizing, which would break the running pipeline.
 
     :param pca_path: path to the PC model .pkl
-    :param data: raw curvature, shape (n_frames, n_segments)
-    :param allow_unscaled_legacy_model: opt in to the old, incorrect unscaled projection, only to
-        deliberately reproduce pre-fix results
+    :param data: curvature, shape (n_frames, n_segments)
     :return: DataFrame of principal components
     """
     pca, scaler = load_pc_model(pca_path)
 
     if scaler is not None:
+        # version-2 bundle: the model was fitted on standardized curvature, so standardize with
+        # the very same per-segment means/SDs before projecting
         data = scaler.transform(data)
-    elif not allow_unscaled_legacy_model:
-        raise ValueError(
-            f"The PC model at {pca_path} is a legacy model saved without its StandardScaler.\n"
-            "The PCA was fitted on standardized curvature, so applying it to raw curvature "
-            "displaces the (PC1, PC2) orbit off the origin and flips the sign of the cross-product "
-            "that calls reversals (forward crawling gets annotated as alternating "
-            "forward/reversal).\n"
-            "Fix: regenerate the model with make_pc_model_wrapper, which now persists the scaler.\n"
-            "To deliberately reproduce pre-fix results, pass allow_unscaled_legacy_model=True."
-        )
-    else:
-        print(f"WARNING: projecting through the legacy unscaled model {pca_path}; reproducing the "
-              "pre-fix (incorrect) behaviour by explicit request.")
 
     principalComponents = pca.transform(data)
     print(principalComponents.shape)

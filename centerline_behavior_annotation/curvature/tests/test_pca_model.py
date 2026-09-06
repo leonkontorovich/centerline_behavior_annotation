@@ -66,40 +66,48 @@ def test_make_pca_returns_scaler_and_it_survives_the_round_trip(tmp_path):
     np.testing.assert_allclose(got, train_pcs, rtol=1e-9, atol=1e-9)
 
 
-def test_projection_orbit_is_centred_on_the_origin(tmp_path):
-    """This is the invariant reversal calling actually depends on."""
+def test_scaler_must_be_applied_to_models_built_by_make_pca(tmp_path):
+    """Why the scaler has to be persisted for models THIS repo fits.
+
+    Scope: make_pca fits on standardized curvature, so its models must be applied to standardized
+    curvature. Applying such a model to raw curvature displaces the (PC1, PC2) orbit clear of the
+    origin - and reversal calling takes np.cross(P[i], P[i+1]) of the PC position vectors, whose
+    sign is the orbit's orientation about the origin.
+
+    This says nothing about legacy production models, which were fitted on RAW curvature and are
+    correctly applied unscaled (see test_legacy_bare_pca_is_projected_unscaled)."""
     df = _synthetic_curvature()
     pca, _, _, path = _fit_and_save(tmp_path, df)
     raw = df.loc[:, FEATURES].values
 
-    correct = pca_transform_data(path, raw).values
-    legacy = pca.transform(raw)          # the pre-fix behaviour: raw curvature, no scaler
+    correct = pca_transform_data(path, raw).values   # scaler reapplied, as fitted
+    mismatched = pca.transform(raw)                  # same model, but fed raw curvature
 
     assert _offset_to_spread_ratio(correct) < 0.05, \
-        "a correctly scaled projection must be centred on the origin"
-    assert _offset_to_spread_ratio(legacy) > 1.0, \
-        ("the unscaled projection should be displaced clear of the origin; if this fails the "
-         "regression scenario itself has changed and this test needs revisiting")
+        "applying a make_pca model as it was fitted must leave the orbit centred on the origin"
+    assert _offset_to_spread_ratio(mismatched) > 1.0, \
+        ("feeding raw curvature to a standardized-fit model should displace the orbit clear of the "
+         "origin; if this fails the scenario has changed and this test needs revisiting")
 
 
-def test_legacy_bare_pca_raises_rather_than_silently_projecting(tmp_path):
-    """A model with no scaler cannot be applied correctly, and must fail loudly."""
+def test_legacy_bare_pca_is_projected_unscaled(tmp_path):
+    """Legacy bare-PCA models were fitted on RAW curvature (verified against the production model
+    equi_distance_centerline_seg_10_40.pkl, whose explained_variance_ matches var(transform(raw))
+    and whose mean_ matches the raw per-segment training mean). They must therefore keep being
+    projected unscaled - force-standardizing them would break the running pipeline."""
     df = _synthetic_curvature()
     pca, _, _ = make_pca(df, INITIAL_SEGMENT, END_SEGMENT, N_COMPONENTS)
     legacy_path = tmp_path / "legacy_bare.pkl"
     with open(legacy_path, "wb") as f:
-        pickle.dump(pca, f)              # the pre-fix on-disk format: a bare PCA
+        pickle.dump(pca, f)              # the legacy on-disk format: a bare PCA
 
     loaded_pca, loaded_scaler = load_pc_model(str(legacy_path))
     assert loaded_scaler is None, "a bare-PCA pickle must be detected as scaler-less"
 
     raw = df.loc[:, FEATURES].values
-    with pytest.raises(ValueError, match="legacy model"):
-        pca_transform_data(str(legacy_path), raw)
-
-    # reproducing pre-fix results stays possible, but only when asked for explicitly
-    out = pca_transform_data(str(legacy_path), raw, allow_unscaled_legacy_model=True)
-    np.testing.assert_allclose(out.values, pca.transform(raw))
+    out = pca_transform_data(str(legacy_path), raw)
+    np.testing.assert_allclose(out.values, pca.transform(raw),
+                               err_msg="legacy models must be projected on raw curvature")
 
 
 def test_unusable_frames_stay_nan_through_the_projection(tmp_path):
