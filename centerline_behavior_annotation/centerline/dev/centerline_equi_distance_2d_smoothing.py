@@ -323,26 +323,32 @@ def calculate_curvature(skeleton_x, skeleton_y):
     """
     Calculates curvature K using first and second derivatives with improved handling of valid points.
     """
-    K_df = pd.DataFrame(index=range(len(skeleton_x)),
-                        columns=skeleton_x.columns,
-                        dtype=float)
+    # Work in numpy and build the DataFrame once at the end. The previous implementation wrote the
+    # result one scalar at a time (`K_df.loc[idx, col] = K[i]`) inside the per-frame loop: for a
+    # typical 30k-frame crop with ~50 body points that is ~1.5M individual pandas set-items - tens
+    # of seconds of pure indexing overhead per crop, for arithmetic that costs milliseconds. This
+    # runs once per crop over thousands of crops on the cluster. Row-wise NaN semantics are
+    # unchanged: rows with fewer than 3 usable points (including all-NaN rows) stay NaN, and
+    # columns without a usable (x, y) pair stay NaN.
+    columns = skeleton_x.columns
+    n_rows = len(skeleton_x)
+    x_all = skeleton_x.to_numpy(dtype=float)
+    y_all = skeleton_y.to_numpy(dtype=float)
+    K_arr = np.full((n_rows, len(columns)), np.nan, dtype=float)
 
-    for idx in range(len(skeleton_x)):
-        # Skip if row contains all NaN
-        if skeleton_x.iloc[idx].isna().all() or skeleton_y.iloc[idx].isna().all():
-            K_df.iloc[idx] = np.nan
+    for idx in range(n_rows):
+        x_row = x_all[idx]
+        y_row = y_all[idx]
+
+        # a point is usable only if BOTH coordinates are present
+        valid = ~(np.isnan(x_row) | np.isnan(y_row))
+
+        # Need at least 3 points for the central-difference derivatives
+        if valid.sum() < 3:
             continue
 
-        # Get non-NaN coordinates
-        valid_mask = ~(skeleton_x.iloc[idx].isna() | skeleton_y.iloc[idx].isna())
-        x = skeleton_x.iloc[idx][valid_mask].values
-        y = skeleton_y.iloc[idx][valid_mask].values
-        valid_cols = skeleton_x.columns[valid_mask]
-
-        # Need at least 3 points for derivatives
-        if len(x) < 3:
-            K_df.iloc[idx] = np.nan
-            continue
+        x = x_row[valid]
+        y = y_row[valid]
 
         # Calculate first derivatives using central differences
         x_der = np.gradient(x)
@@ -355,14 +361,9 @@ def calculate_curvature(skeleton_x, skeleton_y):
         # Calculate curvature K
         denominator = (x_der ** 2 + y_der ** 2) ** 1.5
         denominator = np.where(denominator < 1e-10, np.nan, denominator)
-        K = (x_der * y_der2 - y_der * x_der2) / denominator
+        K_arr[idx, valid] = (x_der * y_der2 - y_der * x_der2) / denominator
 
-        # Assign values only to valid columns
-        for i, col in enumerate(valid_cols):
-            if i < len(K):
-                K_df.loc[idx, col] = K[i]
-
-    return K_df
+    return pd.DataFrame(K_arr, index=range(n_rows), columns=columns)
 
 
 def smooth_2d_data(data, time_sigma=2, spatial_sigma=1):
