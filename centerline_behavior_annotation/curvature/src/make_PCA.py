@@ -62,7 +62,14 @@ def concatenate_dataframes(dataframe_path_list: list):
     :return: concatenated_df
     """
     dfs = (pd.read_csv(p, encoding='utf8', header=None) for p in dataframe_path_list)
-    concatenated_df = pd.concat(dfs)
+    # ignore_index=True is REQUIRED: each CSV is read with header=None, so every file
+    # gets a fresh RangeIndex 0..N-1. Without it, pd.concat keeps those per-file labels,
+    # so the result has duplicate index labels (0..N-1 repeated once per recording).
+    # Downstream interpolate_curvature_data does `interpolated.loc[idx]`, which then
+    # returns a DataFrame (one row per recording) instead of a Series, so .interpolate()
+    # fills NaN segments ACROSS recordings instead of ALONG the worm body (or raises on
+    # newer pandas). Matches concatenate_dataframes_behavior_specific below.
+    concatenated_df = pd.concat(dfs, ignore_index=True)
     return concatenated_df
 
 

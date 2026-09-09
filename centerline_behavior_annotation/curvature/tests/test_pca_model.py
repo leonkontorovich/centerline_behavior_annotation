@@ -17,7 +17,8 @@ import pandas as pd
 import pytest
 
 from centerline_behavior_annotation.curvature.src.make_PCA import (
-    make_pca, save_pc_model, load_pc_model, pca_transform_data)
+    make_pca, save_pc_model, load_pc_model, pca_transform_data,
+    concatenate_dataframes, interpolate_curvature_data)
 
 INITIAL_SEGMENT, END_SEGMENT, N_COMPONENTS = 30, 80, 5
 FEATURES = np.arange(INITIAL_SEGMENT, END_SEGMENT)
@@ -126,6 +127,53 @@ def test_unusable_frames_stay_nan_through_the_projection(tmp_path):
 
     assert pcs.iloc[10:15].isna().all().all(), "unusable frames must remain NaN"
     assert not pcs.iloc[20:30].isna().any().any(), "usable frames must stay finite"
+
+
+def _write_headerless_csv(path, rows):
+    """A per-recording curvature CSV as the pipeline stores it: no header row."""
+    pd.DataFrame(rows).to_csv(path, header=False, index=False)
+    return str(path)
+
+
+def test_concatenate_dataframes_gives_a_unique_index(tmp_path):
+    """Each per-recording curvature CSV is read with header=None, so every file gets a fresh
+    RangeIndex 0..N-1. The concatenation of several recordings must NOT carry those duplicate
+    labels forward - downstream row-wise selection (interpolate_curvature_data) relies on a
+    label identifying exactly one frame."""
+    a = _write_headerless_csv(tmp_path / "recA.csv", [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    b = _write_headerless_csv(tmp_path / "recB.csv", [[7.0, 8.0, 9.0], [1.0, 2.0, 3.0]])
+
+    concatenated = concatenate_dataframes([a, b])
+
+    assert len(concatenated) == 4
+    assert concatenated.index.is_unique, \
+        "concatenating recordings must not leave duplicate index labels"
+
+
+def test_interpolation_stays_within_body_not_across_recordings(tmp_path):
+    """The scientific invariant this concat guards. A NaN body segment must be interpolated from
+    its NEIGHBOURING SEGMENTS in the SAME frame, never from a different recording that happens to
+    share a RangeIndex label.
+
+    Recording A, frame 1, segment 2 is NaN; its body neighbours (2.0, 4.0) interpolate to 3.0.
+    Recording B is uniformly 100.0 and shares A's 0..2 index. With duplicate labels,
+    interpolate_curvature_data's `interpolated.loc[idx]` returns both recordings' rows and fills
+    the gap DOWN the rows -> 100.0 (a value from another animal). With a unique index it fills
+    ALONG the body -> 3.0."""
+    a = _write_headerless_csv(tmp_path / "recA.csv",
+                              [[1.0, 2.0, 3.0, 4.0, 5.0],
+                               [1.0, 2.0, np.nan, 4.0, 5.0],
+                               [1.0, 2.0, 3.0, 4.0, 5.0]])
+    b = _write_headerless_csv(tmp_path / "recB.csv",
+                              [[100.0] * 5, [100.0] * 5, [100.0] * 5])
+
+    concatenated = concatenate_dataframes([a, b])
+    interpolated = interpolate_curvature_data(concatenated, seg_frac_to_interp=0.5)
+
+    # recording A's frame 1 is the 2nd physical row of the concatenation
+    filled = interpolated.iloc[1, 2]
+    assert filled == pytest.approx(3.0), \
+        f"NaN must be filled along the body (=3.0), not from another recording; got {filled}"
 
 
 def test_binarize_cross_product_keeps_not_computable_frames_unknown():
