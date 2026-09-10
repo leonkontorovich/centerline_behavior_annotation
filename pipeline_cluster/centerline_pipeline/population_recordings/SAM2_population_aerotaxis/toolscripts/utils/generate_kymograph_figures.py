@@ -29,6 +29,12 @@ import os
 from pathlib import Path
 from typing import Optional, Dict, Tuple, List
 
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 import numpy as np
 import pandas as pd
 import matplotlib

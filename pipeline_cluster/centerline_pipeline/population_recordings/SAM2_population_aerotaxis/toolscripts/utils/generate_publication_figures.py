@@ -13,6 +13,13 @@ Outputs:
 import argparse
 import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -142,7 +149,7 @@ def generate_per_state_summary(summary_csv: Path, outpath: Path):
     fig.tight_layout(rect=[0, 0, 1, 0.94])
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -235,7 +242,7 @@ def generate_transition_figure(csv_path: Path, feature_name: str, y_label: str,
     fig.tight_layout()
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -278,7 +285,7 @@ def generate_habituation_figure(pc_csv: Path, outpath: Path):
     fig.tight_layout()
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------

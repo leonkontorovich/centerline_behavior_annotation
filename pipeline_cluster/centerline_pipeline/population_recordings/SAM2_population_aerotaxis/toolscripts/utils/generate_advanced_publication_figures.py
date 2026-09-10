@@ -14,6 +14,13 @@ Generates:
 import argparse
 import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -175,7 +182,7 @@ def plot_genetic_interaction(df: pd.DataFrame, outdir: Path):
     outpath = outdir / "genetic_interaction_analysis.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -243,7 +250,7 @@ def plot_reversal_latency_ecdf(df: pd.DataFrame, rev_csv: Path, outdir: Path):
     outpath = outdir / "sensory_reversal_latency_ecdf.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -319,7 +326,7 @@ def plot_behavioral_state_ethogram(df: pd.DataFrame, outdir: Path):
     outpath = outdir / "behavioral_state_ethogram.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -382,7 +389,7 @@ def plot_locomotor_gait_phase_space(df: pd.DataFrame, outdir: Path):
     outpath = outdir / "locomotor_gait_phase_space.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
@@ -461,37 +468,15 @@ def plot_superplots(df: pd.DataFrame, outdir: Path):
     outpath = outdir / "superplots_plate_replicates.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
 
 
 # ----------------------------------------------------------------------
 # 6. Continuous Full-Assay Whole-Protocol Timeseries Overview
 # ----------------------------------------------------------------------
-def plot_continuous_whole_protocol(df: pd.DataFrame, outdir: Path):
-    """
-    Continuous Whole-Assay Timeline across all 10 Cycles (0 to 1800s).
-    """
-    if "Time_Seconds" not in df:
-        return
-    # Bin by 2-second windows across the entire protocol
-    sub = df[(df["Time_Seconds"] >= 0) & (df["Time_Seconds"] <= 1800)].copy()
-    sub["time_bin"] = (sub["Time_Seconds"] // 2) * 2
-    
-    ts_agg = sub.groupby(["Condition", "time_bin"], observed=True).agg({
-        "Forward_Velocity": "mean",
-        "Reversal_Active": "mean",
-        "O2_State": "first"
-    }).reset_index()
-    
-    conditions = [c for c in CONDITION_ORDER if c in ts_agg["Condition"].unique()]
-    if not conditions:
-        conditions = sorted(ts_agg["Condition"].unique())
-        
+def _render_continuous_timeline(sub: pd.DataFrame, ts_agg: pd.DataFrame, state_series: pd.Series,
+                                conditions: list, outpath: Path, title_suffix: str = ""):
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14.5, 6.5), sharex=True)
-    
-    # Detect 21% O2 pulses from the data
-    state_series = sub.groupby("time_bin", observed=True)["O2_State"].first()
-    pulse_times = state_series[state_series == "21pct_O2"].index
     
     # Shade 21% O2 pulse intervals
     for ax in (ax1, ax2):
@@ -504,45 +489,103 @@ def plot_continuous_whole_protocol(df: pd.DataFrame, outdir: Path):
                 start_t = t
             elif st != "21pct_O2" and in_pulse:
                 in_pulse = False
-                ax.axvspan(start_t, t, color="#FDE8E8", alpha=0.6, zorder=0)
+                ax.axvspan(start_t / 60.0, t / 60.0, color="#FDE8E8", alpha=0.6, zorder=0)
         if in_pulse:
-            ax.axvspan(start_t, max(state_series.index), color="#FDE8E8", alpha=0.6, zorder=0)
+            ax.axvspan(start_t / 60.0, max(state_series.index) / 60.0, color="#FDE8E8", alpha=0.6, zorder=0)
             
-    # Plot continuous traces for all 5 strains
+    # Plot continuous traces for the selected strains
     for cond in conditions:
-        c_ts = ts_agg[ts_agg["Condition"] == cond].sort_values("time_bin")
+        if cond not in ts_agg["Condition"].values:
+            continue
+        c_ts = ts_agg[ts_agg["Condition"] == cond].sort_values("time_min")
         color = STRAIN_PALETTE.get(cond, "#888888")
         
         # Smooth with 3-bin rolling window
         y_vel = c_ts["Forward_Velocity"].rolling(3, center=True, min_periods=1).mean()
         y_rev = c_ts["Reversal_Active"].rolling(3, center=True, min_periods=1).mean()
         
-        ax1.plot(c_ts["time_bin"], y_vel, color=color, linewidth=1.5, label=format_condition_label(cond))
-        ax2.plot(c_ts["time_bin"], y_rev, color=color, linewidth=1.5, label=format_condition_label(cond))
+        ax1.plot(c_ts["time_min"], y_vel, color=color, linewidth=1.7, label=format_condition_label(cond))
+        ax2.plot(c_ts["time_min"], y_rev, color=color, linewidth=1.7, label=format_condition_label(cond))
         
+    vel_title = f"Full Protocol Timeline: Forward Crawling Velocity Across 10 Pulses (18 min){title_suffix}"
+    rev_title = f"Full Protocol Timeline: Reversal Avoidance Probability Across 10 Pulses (18 min){title_suffix}"
+    
     ax1.set_ylabel("Forward Velocity (mm/s)", fontweight="bold", fontsize=10.5)
-    ax1.set_title("Full Protocol Timeline: Forward Crawling Velocity Across 10 Pulses", fontweight="bold", fontsize=11.5)
+    ax1.set_title(vel_title, fontweight="bold", fontsize=11.5)
     ax1.spines["top"].set_visible(False)
     ax1.spines["right"].set_visible(False)
     ax1.yaxis.grid(True, linestyle=":", alpha=0.4, color="#999999")
     
     ax2.set_ylabel("P(Reversal)", fontweight="bold", fontsize=10.5)
-    ax2.set_title("Full Protocol Timeline: Reversal Avoidance Probability Across 10 Pulses", fontweight="bold", fontsize=11.5)
-    ax2.set_xlabel("Experiment Time (s)", fontweight="bold", fontsize=10.5)
+    ax2.set_title(rev_title, fontweight="bold", fontsize=11.5)
+    ax2.set_xlabel("Experiment Time (min)", fontweight="bold", fontsize=10.5)
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.yaxis.grid(True, linestyle=":", alpha=0.4, color="#999999")
-    ax2.set_xlim(0, 1800)
+    ax2.set_xlim(0, 18)
+    ax2.set_xticks(np.arange(0, 19, 2))
+    ax2.set_xticks(np.arange(0, 19, 1), minor=True)
     
+    # Legend with strains + shaded pulse key
+    pulse_patch = mpatches.Patch(facecolor="#FDE8E8", edgecolor="#E74C3C", alpha=0.6, label="21% O2 Pulse")
     handles, labels = ax1.get_legend_handles_labels()
+    handles.append(pulse_patch)
+    labels.append("21% O2 Pulse")
     fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 1.04),
-               ncol=min(len(conditions), 5), frameon=False, fontsize=10)
+               ncol=min(len(handles), 6), frameon=False, fontsize=10)
                
     fig.tight_layout()
-    outpath = outdir / "full_protocol_continuous_timeseries.png"
     fig.savefig(outpath, dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"✅ Generated: {outpath}")
+    print(f"[OK] Generated: {outpath}")
+
+
+def plot_continuous_whole_protocol(df: pd.DataFrame, outdir: Path):
+    """
+    Continuous Whole-Assay Timeline across all 10 Cycles (0 to 18 min / 1080s).
+    Generates:
+      - full_protocol_continuous_timeseries.png (all conditions)
+      - full_protocol_continuous_timeseries_N2_background.png (N2, rde-4, mut-16)
+      - full_protocol_continuous_timeseries_npr1_background.png (npr-1, rde-4;npr-1)
+    """
+    if "Time_Seconds" not in df:
+        return
+    # Bin by 2-second windows across the entire protocol (18 min = 1080s)
+    sub = df[(df["Time_Seconds"] >= 0) & (df["Time_Seconds"] <= 1080)].copy()
+    sub["time_bin"] = (sub["Time_Seconds"] // 2) * 2
+    
+    ts_agg = sub.groupby(["Condition", "time_bin"], observed=True).agg({
+        "Forward_Velocity": "mean",
+        "Reversal_Active": "mean",
+        "O2_State": "first"
+    }).reset_index()
+    
+    # Convert time to minutes for publication-grade whole-protocol timeline
+    ts_agg["time_min"] = ts_agg["time_bin"] / 60.0
+    state_series = sub.groupby("time_bin", observed=True)["O2_State"].first()
+    
+    # 1. Full 5-condition timeline
+    all_conditions = [c for c in CONDITION_ORDER if c in ts_agg["Condition"].unique()]
+    if not all_conditions:
+        all_conditions = sorted(ts_agg["Condition"].unique())
+    _render_continuous_timeline(sub, ts_agg, state_series, all_conditions,
+                               outdir / "full_protocol_continuous_timeseries.png")
+                               
+    # 2. N2 background (WT, rde-4, mut-16)
+    n2_order = ["N2", "rde-4(db2038)", "rde-4(db2036)", "rde-4", "mut-16(pk710)", "mut-16"]
+    n2_strains = [c for c in n2_order if c in ts_agg["Condition"].unique()]
+    if n2_strains:
+        _render_continuous_timeline(sub, ts_agg, state_series, n2_strains,
+                                   outdir / "full_protocol_continuous_timeseries_N2_background.png",
+                                   title_suffix=" (N2 Background)")
+                                   
+    # 3. npr-1 background (npr-1, rde-4;npr-1)
+    npr1_order = ["npr-1(ad609)", "rde-4(db2039); npr-1(ad609)", "rde-4(ne299);npr-1(ad609)", "rde-4;npr-1"]
+    npr1_strains = [c for c in npr1_order if c in ts_agg["Condition"].unique()]
+    if npr1_strains:
+        _render_continuous_timeline(sub, ts_agg, state_series, npr1_strains,
+                                   outdir / "full_protocol_continuous_timeseries_npr1_background.png",
+                                   title_suffix=" (npr-1 Background)")
 
 
 # ----------------------------------------------------------------------
