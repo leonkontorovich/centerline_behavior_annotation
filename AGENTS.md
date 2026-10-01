@@ -87,6 +87,11 @@ centerline_behavior verify "Z:\neurobiology\zimmer\LeonK\rde4_behavior\Croppings
    - If the camera acquisition started before or after the Alicat mass flow controller script was triggered, `t0_offset_s` must reflect this delay (e.g. 15.0s) to keep transition-triggered averages razor-sharp.
 6. **Cluster Parallelism Ceiling**:
    - Keep total concurrent Slurm jobs $\le 200$ (e.g., `--folders 4 --jobs 50` or `--folders 20 --jobs 10`) to avoid flooding the cluster queue.
+7. **Slurm Resource Sizing & Waste Prevention (LiSC Audit Invariant)**:
+   - Over-allocation on LiSC is heavily audited and depresses FairShare queue priority (Oct 2026 audit: 79% RAM wasted, 76% CPU cores wasted).
+   - In `cluster_config.yaml` / pipeline steps, do NOT allocate 256 GB RAM and 40 cores for segmentation tasks. Real measurements show peak consumption of only **13.2 GB RAM** (95% memory waste!) and **8.3 cores** (79% CPU waste) across ~12 hours.
+   - Right-size segmentation rules to `--mem=32G` (max 48G), `--cpus-per-task=10` to `12`, and `--time=16:00:00`.
+   - Before launching large sweeps or array batches, verify usage on a single worm using `seff <job_id>`.
 
 ---
 
