@@ -1,0 +1,28 @@
+# Environments and caches
+.venv/
+venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Data tables, imaging/video outputs, figures, and archives
+*.parquet
+*.tif
+*.tiff
+*.btf
+*.mp4
+*.avi
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.pdf
+*.h5
+*.hdf5
+*.zarr/
+*.html
+*.log
+*.zip
+*.tar.gz
+.DS_Store
